@@ -6,10 +6,11 @@
 //! input, qubit-count consistency, the gate-count fields agreeing).
 
 use rustiq_wasm::synth::{
-    circuit_from_input, clifford, codiag, codiag_subsetwise, graph_state, pauli_network,
-    stabilizer_state, verify_pauli_network, CircuitInput, CircuitOutput, GateInput,
+    circuit_from_input, clifford, clifford_from_qasm, codiag, codiag_subsetwise, graph_state,
+    pauli_network, stabilizer_state, verify_pauli_network, CircuitInput, CircuitOutput, GateInput,
 };
 
+use rustiq_core::structures::{CliffordCircuit, CliffordGate, Tableau};
 use rustiq_core::synthesis::pauli_network::check_circuit;
 
 /// Re-pack a `CircuitOutput` (the synth-side result type) into the
@@ -265,6 +266,103 @@ fn non_commuting_codiag_input_errors_cleanly() {
     assert!(
         msg.contains("commute"),
         "expected error mentioning 'commute' from subsetwise, got: {}",
+        msg
+    );
+}
+
+// --- QASM 2.0 -> Clifford synthesis ----------------------------------------
+
+/// Hand-rolled QASM2 serializer used purely by these tests; mirrors the
+/// JS-side gate-name mapping in web/src/lib/qasm.ts.
+fn clifford_circuit_to_qasm(c: &CliffordCircuit) -> String {
+    let mut s = String::new();
+    s.push_str("OPENQASM 2.0;\n");
+    s.push_str("include \"qelib1.inc\";\n");
+    s.push_str(&format!("qreg q[{}];\n", c.nqbits));
+    for g in &c.gates {
+        match g {
+            CliffordGate::CNOT(i, j) => s.push_str(&format!("cx q[{}],q[{}];\n", i, j)),
+            CliffordGate::CZ(i, j) => s.push_str(&format!("cz q[{}],q[{}];\n", i, j)),
+            CliffordGate::H(i) => s.push_str(&format!("h q[{}];\n", i)),
+            CliffordGate::S(i) => s.push_str(&format!("s q[{}];\n", i)),
+            CliffordGate::Sd(i) => s.push_str(&format!("sdg q[{}];\n", i)),
+            CliffordGate::SqrtX(i) => s.push_str(&format!("sx q[{}];\n", i)),
+            CliffordGate::SqrtXd(i) => s.push_str(&format!("sxdg q[{}];\n", i)),
+        }
+    }
+    s
+}
+
+#[test]
+fn qasm_round_trip_synthesizes_clifford() {
+    // Fixed 3-qubit Clifford circuit (a small GHZ-like preparation).
+    let mut input = CliffordCircuit::new(3);
+    input.gates.push(CliffordGate::H(0));
+    input.gates.push(CliffordGate::CNOT(0, 1));
+    input.gates.push(CliffordGate::CNOT(1, 2));
+    input.gates.push(CliffordGate::S(2));
+
+    let qasm = clifford_circuit_to_qasm(&input);
+    let out = clifford_from_qasm(&qasm, "count", 1).expect("clifford_from_qasm");
+    assert_basic_invariants(&out, 3);
+    assert!(
+        !out.gates.is_empty(),
+        "non-identity Clifford should produce gates, got {:?}",
+        out.metrics
+    );
+
+    // The synthesized circuit should realize the same Clifford operator as
+    // the input — i.e. their tableaux must agree.
+    let resynth = output_to_clifford_circuit(&out);
+    let tab_input = Tableau::from_circuit(&input);
+    let tab_out = Tableau::from_circuit(&resynth);
+    assert_eq!(
+        tab_input, tab_out,
+        "round-trip tableau mismatch: input {:?} vs synthesized {:?}",
+        tab_input, tab_out
+    );
+}
+
+#[test]
+fn qasm_rejects_non_clifford_gates() {
+    let src = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[1];\nrz(0.1) q[0];\n";
+    let err = clifford_from_qasm(src, "count", 1).unwrap_err();
+    let msg = format!("{}", err);
+    assert!(msg.contains("line 4"), "expected line 4 in {:?}", msg);
+    assert!(msg.contains("rz"), "expected gate name `rz` in {:?}", msg);
+
+    // T gate is also rejected.
+    let src = "qreg q[1];\nt q[0];\n";
+    let err = clifford_from_qasm(src, "count", 1).unwrap_err();
+    let msg = format!("{}", err);
+    assert!(msg.contains("line 2"), "expected line 2 in {:?}", msg);
+    assert!(msg.contains("`t`") || msg.contains(" t "), "expected `t` mentioned in {:?}", msg);
+}
+
+#[test]
+fn qasm_handles_xyz_lowering() {
+    let src = "qreg q[1];\nx q[0];\nz q[0];\ny q[0];\n";
+    let out = clifford_from_qasm(src, "count", 1).expect("xyz lowering");
+    assert_basic_invariants(&out, 1);
+    // xyz on a single qubit is a non-trivial single-qubit Clifford, so we
+    // expect at least one gate after re-synthesis.
+    assert!(
+        !out.gates.is_empty(),
+        "expected non-empty circuit for x;z;y, got {:?}",
+        out.metrics
+    );
+}
+
+#[test]
+fn qasm_rejects_missing_qreg() {
+    let src = "OPENQASM 2.0;\ninclude \"qelib1.inc\";\nh q[0];\n";
+    let err = clifford_from_qasm(src, "count", 1).unwrap_err();
+    let msg = format!("{}", err);
+    // Either the parser surfaces the "before qreg" error, or the post-parse
+    // "no qreg" check; both are acceptable and both mention `qreg`.
+    assert!(
+        msg.contains("qreg"),
+        "expected error mentioning `qreg`, got: {}",
         msg
     );
 }

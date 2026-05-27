@@ -6,6 +6,7 @@
 //! converted to JS exceptions via `JsError`.
 
 pub mod parser;
+pub mod qasm;
 pub mod synth;
 
 use wasm_bindgen::prelude::*;
@@ -32,6 +33,21 @@ pub fn synthesize_clifford(
 ) -> Result<JsValue, JsError> {
     let out = synth::clifford(&stabilizers, &destabilizers, &metric, niter as usize)
         .map_err(map_err)?;
+    to_js(&out)
+}
+
+/// Synthesise a Clifford operator described by a QASM 2.0 program.
+///
+/// Accepts a Clifford-only subset of QASM 2.0 (cx, cz, h, s, sdg, sx, sxdg,
+/// x, y, z, id). Other gates produce a `JsError` whose message includes the
+/// 1-based source line number. `metric` is `"count"` or `"depth"`.
+#[wasm_bindgen]
+pub fn synthesize_clifford_from_qasm(
+    qasm: String,
+    metric: String,
+    niter: usize,
+) -> Result<JsValue, JsError> {
+    let out = synth::clifford_from_qasm(&qasm, &metric, niter).map_err(map_err)?;
     to_js(&out)
 }
 

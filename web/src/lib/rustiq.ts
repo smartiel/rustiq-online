@@ -1,8 +1,10 @@
 // Public TypeScript surface for the synthesis routines.
-// Real wasm-bindgen implementation: see ../wasm/rustiq_wasm.{js,d.ts} produced
-// by `npm run build:wasm`.
+//
+// All wasm calls are dispatched onto a Web Worker (lib/rustiq.worker.ts) so
+// long-running synthesis (e.g. greedy_pauli_network with high nshuffles)
+// doesn't freeze the UI. The public function signatures match the wasm-bindgen
+// exports so callers don't need to care.
 
-import init, * as wasm from "../wasm/rustiq_wasm";
 import type { CircuitJSON, Metric, VerifyResult } from "./types";
 
 export type {
@@ -15,65 +17,105 @@ export type {
   VerifyResult,
 } from "./types";
 
-let initPromise: Promise<unknown> | null = null;
-function ensureReady(): Promise<unknown> {
-  if (!initPromise) {
-    initPromise = init();
-  }
-  return initPromise;
+// Worker plumbing ------------------------------------------------------------
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
 }
 
-export async function synthesize_clifford(
+let worker: Worker | null = null;
+let nextId = 1;
+const pending = new Map<number, PendingRequest>();
+
+function ensureWorker(): Worker {
+  if (worker) return worker;
+  const w = new Worker(new URL("./rustiq.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  w.addEventListener(
+    "message",
+    (event: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
+      const { id, ok, result, error } = event.data;
+      const p = pending.get(id);
+      if (!p) return;
+      pending.delete(id);
+      if (ok) p.resolve(result);
+      else p.reject(new Error(error ?? "unknown error"));
+    },
+  );
+  w.addEventListener("error", (e) => {
+    const message = e.message || "worker crashed";
+    for (const p of pending.values()) p.reject(new Error(message));
+    pending.clear();
+    worker = null;
+  });
+  worker = w;
+  return w;
+}
+
+function runOnWorker<T>(fn: string, args: unknown[]): Promise<T> {
+  const w = ensureWorker();
+  const id = nextId++;
+  return new Promise<T>((resolve, reject) => {
+    pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+    w.postMessage({ id, fn, args });
+  });
+}
+
+// Cancel any in-flight synthesis. Terminates and respawns the worker on the
+// next call. Pending promises reject with `Error("cancelled")`.
+export function cancel(): void {
+  if (!worker) return;
+  worker.terminate();
+  worker = null;
+  for (const p of pending.values()) p.reject(new Error("cancelled"));
+  pending.clear();
+}
+
+// Public API -----------------------------------------------------------------
+
+export function synthesize_clifford(
   stabilizers: string[],
   destabilizers: string[],
   metric: Metric,
   niter: number,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_clifford(
-    stabilizers,
-    destabilizers,
-    metric,
-    niter,
-  ) as CircuitJSON;
+  return runOnWorker("synthesize_clifford", [stabilizers, destabilizers, metric, niter]);
 }
 
-export async function synthesize_graph_state(
+export function synthesize_graph_state(
   adjacency: number[][],
   metric: Metric,
   niter: number,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_graph_state(adjacency, metric, niter) as CircuitJSON;
+  return runOnWorker("synthesize_graph_state", [adjacency, metric, niter]);
 }
 
-export async function synthesize_stabilizer_state(
+export function synthesize_stabilizer_state(
   paulis: string[],
   metric: Metric,
   niter: number,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_stabilizer_state(paulis, metric, niter) as CircuitJSON;
+  return runOnWorker("synthesize_stabilizer_state", [paulis, metric, niter]);
 }
 
-export async function synthesize_codiag(
+export function synthesize_codiag(
   paulis: string[],
   metric: Metric,
   niter: number,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_codiag(paulis, metric, niter) as CircuitJSON;
+  return runOnWorker("synthesize_codiag", [paulis, metric, niter]);
 }
 
-export async function synthesize_codiag_subsetwise(
+export function synthesize_codiag_subsetwise(
   paulis: string[],
   k: number,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_codiag_subsetwise(paulis, k) as CircuitJSON;
+  return runOnWorker("synthesize_codiag_subsetwise", [paulis, k]);
 }
 
-export async function synthesize_pauli_network(
+export function synthesize_pauli_network(
   paulis: string[],
   metric: Metric,
   preserve_order: boolean,
@@ -81,24 +123,32 @@ export async function synthesize_pauli_network(
   skip_sort: boolean,
   fix_clifford: boolean,
 ): Promise<CircuitJSON> {
-  await ensureReady();
-  return wasm.synthesize_pauli_network(
+  return runOnWorker("synthesize_pauli_network", [
     paulis,
     metric,
     preserve_order,
     nshuffles,
     skip_sort,
     fix_clifford,
-  ) as CircuitJSON;
+  ]);
 }
 
-export async function verify_pauli_network(
+export function verify_pauli_network(
   paulis: string[],
   circuit: CircuitJSON,
 ): Promise<VerifyResult> {
-  await ensureReady();
-  return wasm.verify_pauli_network(paulis, circuit) as VerifyResult;
+  return runOnWorker("verify_pauli_network", [paulis, circuit]);
 }
+
+export function synthesize_clifford_from_qasm(
+  qasm: string,
+  metric: Metric,
+  niter: number,
+): Promise<CircuitJSON> {
+  return runOnWorker("synthesize_clifford_from_qasm", [qasm, metric, niter]);
+}
+
+// Append new wasm-bindgen-backed exports below using the runOnWorker(...) helper.
 
 // Lightweight pre-flight helpers used by the UI to surface friendly error
 // messages without round-tripping through wasm.

@@ -3,7 +3,7 @@
 
   export let circuit: CircuitJSON;
 
-  type LayeredGate = Gate & { layer: number };
+  type LayeredGate = Gate & { layer: number; idx: number };
 
   // Greedy time-slicing: each gate occupies the column range [min(q),max(q)],
   // so two-qubit gates push other gates that touch any wire in that range
@@ -15,7 +15,7 @@
     }
     const occupiedUntil = new Array<number>(c.n_qubits).fill(-1);
     const layers: LayeredGate[][] = [];
-    for (const gate of c.gates) {
+    c.gates.forEach((gate, idx) => {
       const qMin = Math.min(...gate.qubits);
       const qMax = Math.max(...gate.qubits);
       let layer = 0;
@@ -23,9 +23,9 @@
         if (occupiedUntil[q] + 1 > layer) layer = occupiedUntil[q] + 1;
       }
       if (!layers[layer]) layers[layer] = [];
-      layers[layer].push({ ...gate, layer });
+      layers[layer].push({ ...gate, layer, idx });
       for (let q = qMin; q <= qMax; q++) occupiedUntil[q] = layer;
-    }
+    });
     return { layers, nLayers: layers.length };
   }
 
@@ -43,29 +43,56 @@
   const C_BG = "#1e1e2e";
   const C_WIRE = "#cdd6f4";
   const C_LABEL = "#cdd6f4";
-  const C_GATE_FILL = "#fab387";
   const C_GATE_TEXT = "#1e1e2e";
   const C_CTRL = "#cdd6f4";
   const C_CONN = "#cdd6f4";
+  const C_HOVER = "#ffffff";
 
-  $: layered = layerize(circuit);
-  $: nLayers = Math.max(layered.nLayers, 1);
-  $: width = LEFT_LABEL_W + PAD_X * 2 + nLayers * COL_W;
-  $: height = PAD_Y * 2 + Math.max(circuit.n_qubits, 1) * ROW_H;
+  // Per-family fill colors for single-qubit boxes.
+  function gateFill(name: GateName): string {
+    switch (name) {
+      case "H":
+        return "#fab387"; // orange
+      case "S":
+      case "Sd":
+        return "#f9e2af"; // yellow
+      case "SqrtX":
+      case "SqrtXd":
+        return "#94e2d5"; // teal
+      default:
+        return "#fab387";
+    }
+  }
 
-  function colX(layer: number): number {
-    return LEFT_LABEL_W + PAD_X + layer * COL_W + COL_W / 2;
-  }
-  function rowY(qubit: number): number {
-    return PAD_Y + qubit * ROW_H + ROW_H / 2;
-  }
-  function label(name: GateName): string {
+  function gateLabel(name: GateName): string {
     switch (name) {
       case "Sd": return "S†";
       case "SqrtX": return "√X";
       case "SqrtXd": return "√X†";
       default: return name;
     }
+  }
+
+  function tooltip(g: LayeredGate): string {
+    const qs = g.qubits;
+    if (g.name === "CNOT") return `#${g.idx} CNOT  q[${qs[0]}] → q[${qs[1]}]`;
+    if (g.name === "CZ") return `#${g.idx} CZ  q[${qs[0]}] ↔ q[${qs[1]}]`;
+    return `#${g.idx} ${gateLabel(g.name)}  q[${qs[0]}]`;
+  }
+
+  $: layered = layerize(circuit);
+  $: nLayers = Math.max(layered.nLayers, 1);
+  $: width = LEFT_LABEL_W + PAD_X * 2 + nLayers * COL_W;
+  $: height = PAD_Y * 2 + Math.max(circuit.n_qubits, 1) * ROW_H;
+  $: flat = layered.layers.flatMap((l) => l ?? []);
+
+  let hoveredIdx: number | null = null;
+
+  function colX(layer: number): number {
+    return LEFT_LABEL_W + PAD_X + layer * COL_W + COL_W / 2;
+  }
+  function rowY(qubit: number): number {
+    return PAD_Y + qubit * ROW_H + ROW_H / 2;
   }
 
   let svgEl: SVGSVGElement;
@@ -86,8 +113,6 @@
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   }
-
-  $: flat = layered.layers.flatMap((l) => l ?? []);
 </script>
 
 <div class="svg-wrap">
@@ -122,46 +147,80 @@
       >q{q}</text>
     {/each}
 
-    {#each flat as g, i (i)}
-      {#if g.name === "CNOT"}
-        {@const cx = colX(g.layer)}
-        {@const cy = rowY(g.qubits[0])}
-        {@const ty = rowY(g.qubits[1])}
-        <line x1={cx} y1={cy} x2={cx} y2={ty} stroke={C_CONN} stroke-width="1.5" />
-        <circle cx={cx} cy={cy} r="4.5" fill={C_CTRL} />
-        <circle cx={cx} cy={ty} r="10" fill={C_BG} stroke={C_CONN} stroke-width="1.5" />
-        <line x1={cx - 10} y1={ty} x2={cx + 10} y2={ty} stroke={C_CONN} stroke-width="1.5" />
-        <line x1={cx} y1={ty - 10} x2={cx} y2={ty + 10} stroke={C_CONN} stroke-width="1.5" />
-      {:else if g.name === "CZ"}
-        {@const cx = colX(g.layer)}
-        {@const y1 = rowY(g.qubits[0])}
-        {@const y2 = rowY(g.qubits[1])}
-        <line x1={cx} y1={y1} x2={cx} y2={y2} stroke={C_CONN} stroke-width="1.5" />
-        <circle cx={cx} cy={y1} r="4.5" fill={C_CTRL} />
-        <circle cx={cx} cy={y2} r="4.5" fill={C_CTRL} />
-      {:else}
-        {@const cx = colX(g.layer)}
-        {@const cy = rowY(g.qubits[0])}
-        <rect
-          x={cx - GATE_W / 2}
-          y={cy - GATE_H / 2}
-          width={GATE_W}
-          height={GATE_H}
-          rx="3"
-          ry="3"
-          fill={C_GATE_FILL}
-        />
-        <text
-          x={cx}
-          y={cy}
-          text-anchor="middle"
-          dominant-baseline="central"
-          fill={C_GATE_TEXT}
-          font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
-          font-size="13"
-          font-weight="600"
-        >{label(g.name)}</text>
-      {/if}
+    {#each flat as g (g.idx)}
+      {@const hovered = hoveredIdx === g.idx}
+      <g
+        class="gate-group"
+        on:mouseenter={() => (hoveredIdx = g.idx)}
+        on:mouseleave={() => (hoveredIdx = null)}
+        role="presentation"
+      >
+        <title>{tooltip(g)}</title>
+        {#if g.name === "CNOT"}
+          {@const cx = colX(g.layer)}
+          {@const cy = rowY(g.qubits[0])}
+          {@const ty = rowY(g.qubits[1])}
+          <line x1={cx} y1={cy} x2={cx} y2={ty} stroke={C_CONN} stroke-width="1.5" />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={hovered ? 5.5 : 4.5}
+            fill={C_CTRL}
+            stroke={hovered ? C_HOVER : "none"}
+            stroke-width="1.5"
+            stroke-opacity="0.7"
+          />
+          <circle
+            cx={cx}
+            cy={ty}
+            r="10"
+            fill={C_BG}
+            stroke={hovered ? C_HOVER : C_CONN}
+            stroke-width={hovered ? 2.2 : 1.5}
+          />
+          <line x1={cx - 10} y1={ty} x2={cx + 10} y2={ty} stroke={C_CONN} stroke-width="1.5" />
+          <line x1={cx} y1={ty - 10} x2={cx} y2={ty + 10} stroke={C_CONN} stroke-width="1.5" />
+        {:else if g.name === "CZ"}
+          {@const cx = colX(g.layer)}
+          {@const y1 = rowY(g.qubits[0])}
+          {@const y2 = rowY(g.qubits[1])}
+          <line
+            x1={cx}
+            y1={y1}
+            x2={cx}
+            y2={y2}
+            stroke={hovered ? C_HOVER : C_CONN}
+            stroke-width={hovered ? 2.2 : 1.5}
+          />
+          <circle cx={cx} cy={y1} r={hovered ? 5.5 : 4.5} fill={C_CTRL} />
+          <circle cx={cx} cy={y2} r={hovered ? 5.5 : 4.5} fill={C_CTRL} />
+        {:else}
+          {@const cx = colX(g.layer)}
+          {@const cy = rowY(g.qubits[0])}
+          <rect
+            x={cx - GATE_W / 2}
+            y={cy - GATE_H / 2}
+            width={GATE_W}
+            height={GATE_H}
+            rx="3"
+            ry="3"
+            fill={gateFill(g.name)}
+            stroke={hovered ? C_HOVER : "none"}
+            stroke-width="1.5"
+            stroke-opacity="0.7"
+          />
+          <text
+            x={cx}
+            y={cy}
+            text-anchor="middle"
+            dominant-baseline="central"
+            fill={C_GATE_TEXT}
+            font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+            font-size="13"
+            font-weight="600"
+          >{gateLabel(g.name)}</text>
+        {/if}
+      </g>
     {/each}
   </svg>
 </div>
@@ -182,8 +241,10 @@
   }
   .svg-wrap :global(svg) {
     display: block;
-    /* Allow circuits wider than the panel: keep intrinsic width and scroll. */
     max-width: none;
+  }
+  .svg-wrap :global(.gate-group) {
+    cursor: pointer;
   }
   .svg-actions {
     display: flex;

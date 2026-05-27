@@ -20,6 +20,7 @@ use rustiq_core::synthesis::clifford::isometry::isometry_synthesis;
 use rustiq_core::synthesis::pauli_network::{check_circuit, greedy_pauli_network};
 
 use crate::parser::{parse_paulis, ParseError};
+use crate::qasm::{parse_qasm, ParseError as QasmParseError};
 
 /// LOCKED output schema. Field names must match the contract exactly.
 #[derive(Debug, Serialize)]
@@ -63,6 +64,15 @@ impl std::error::Error for SynthError {}
 impl From<ParseError> for SynthError {
     fn from(value: ParseError) -> Self {
         SynthError::Parse(value)
+    }
+}
+
+impl From<QasmParseError> for SynthError {
+    fn from(value: QasmParseError) -> Self {
+        // QasmParseError already includes its own line-prefixed message via
+        // its Display impl; we route it through SynthError::Invalid so the
+        // outer formatter doesn't double-wrap it.
+        SynthError::Invalid(format!("{}", value))
     }
 }
 
@@ -173,6 +183,30 @@ fn build_tableau(
         operators.push((p.phase, p.body));
     }
     Ok(Tableau::from_operators(&operators))
+}
+
+/// Synthesise a Clifford operator described by a QASM 2.0 program.
+///
+/// Parses `qasm` (Clifford-only subset), conjugates the identity tableau by
+/// the resulting circuit to obtain the operator's tableau, then re-synthesises
+/// it via [`isometry_synthesis`] for the chosen `metric`.
+pub fn clifford_from_qasm(
+    qasm: &str,
+    metric: &str,
+    niter: usize,
+) -> Result<CircuitOutput, SynthError> {
+    let metric = metric_from_str(metric)?;
+    let parsed = parse_qasm(qasm)?;
+    if parsed.nqbits == 0 {
+        return Err(SynthError::Invalid(
+            "QASM program declares 0 qubits".to_string(),
+        ));
+    }
+    // Build the tableau by conjugating the identity with the parsed circuit.
+    let tableau = Tableau::from_circuit(&parsed);
+    let isometry = tableau.to_isometry();
+    let circuit = isometry_synthesis(&isometry, &metric, niter);
+    Ok(circuit_to_output(&circuit))
 }
 
 /// Synthesise a Clifford operator from stabilizer + destabilizer Pauli strings.
