@@ -212,7 +212,7 @@
 
   function clampRandomN(): void {
     if (!Number.isFinite(randomN)) randomN = 4;
-    randomN = Math.max(1, Math.min(12, Math.round(randomN)));
+    randomN = Math.max(1, Math.min(64, Math.round(randomN)));
   }
 
   function randomFill(): void {
@@ -475,7 +475,7 @@
         <input
           type="number"
           min="1"
-          max="12"
+          max="64"
           step="1"
           bind:value={randomN}
           on:blur={clampRandomN}
