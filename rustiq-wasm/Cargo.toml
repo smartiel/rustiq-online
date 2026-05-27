@@ -1,0 +1,25 @@
+[package]
+name = "rustiq-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly bindings for rustiq-core quantum circuit synthesis"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustiq-core = "0.0.11"
+wasm-bindgen = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+
+# rustiq-core depends on rand 0.8 which uses getrandom 0.2.
+# On wasm32-unknown-unknown we must enable the "js" feature so getrandom
+# uses the JS RNG backend instead of failing at compile time.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
