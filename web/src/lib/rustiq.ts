@@ -28,6 +28,14 @@ let worker: Worker | null = null;
 let nextId = 1;
 const pending = new Map<number, PendingRequest>();
 
+// A Rust panic that reaches wasm traps the instance with an "unreachable"
+// (or RuntimeError / out-of-bounds) error, after which every subsequent call
+// into that instance returns the same trap. Recognise these and tear down the
+// worker so the next call respawns a fresh wasm module.
+function looksLikeWasmTrap(message: string): boolean {
+  return /unreachable|RuntimeError|memory access|out of bounds/i.test(message);
+}
+
 function ensureWorker(): Worker {
   if (worker) return worker;
   const w = new Worker(new URL("./rustiq.worker.ts", import.meta.url), {
@@ -40,8 +48,20 @@ function ensureWorker(): Worker {
       const p = pending.get(id);
       if (!p) return;
       pending.delete(id);
-      if (ok) p.resolve(result);
-      else p.reject(new Error(error ?? "unknown error"));
+      if (ok) {
+        p.resolve(result);
+        return;
+      }
+      const message = error ?? "unknown error";
+      if (looksLikeWasmTrap(message) && worker) {
+        // Poison: kill the worker, fail any other in-flight requests, the
+        // next runOnWorker call will respawn a fresh instance.
+        worker.terminate();
+        worker = null;
+        for (const other of pending.values()) other.reject(new Error(message));
+        pending.clear();
+      }
+      p.reject(new Error(message));
     },
   );
   w.addEventListener("error", (e) => {
